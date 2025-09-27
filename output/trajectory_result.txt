@@ -1,7 +1,7 @@
-弹丸轨迹拟合结果
-==================
-初始x方向速度 (vx0): 262.37 px/s
-初始y方向速度 (vy0): 39327.7 px/s
-重力加速度 (g): 505.59 px/s²
-阻力系数 (k): 0.111484 1/s
-拟合均方根误差 (RMSE): 2.8404 px
+Projectile Trajectory Fitting Results
+======================================
+Initial x-velocity (vx0): 252.14 px/s
+Initial y-velocity (vy0): 119935 px/s (positive = upward)
+Gravitational acceleration (g): 497.513 px/s²
+Drag coefficient (k): 0.0637803 1/s
+Root Mean Square Error (RMSE): 0.884264 px

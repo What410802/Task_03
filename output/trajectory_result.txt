@@ -1,7 +1,7 @@
 Projectile Trajectory Fitting Results
 ======================================
 Initial x-velocity (vx0): 252.14 px/s
-Initial y-velocity (vy0): 119935 px/s (positive = upward)
+Initial y-velocity (vy0): 119933 px/s (positive = upward)
 Gravitational acceleration (g): 497.513 px/s²
-Drag coefficient (k): 0.0637803 1/s
+Drag coefficient (k): 0.0637807 1/s
 Root Mean Square Error (RMSE): 0.884264 px

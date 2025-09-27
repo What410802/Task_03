@@ -1,5 +1,6 @@
 #include <ceres/ceres.h>
 #include <ceres/types.h>
+#include <cstddef>
 #include <glog/logging.h>
 #include <opencv2/opencv.hpp>
 #include <iostream>
@@ -11,6 +12,8 @@
 const std::string OUTPUT_DIR = "../output/";
 const std::string OUTPUT_FILENAME = "trajectory_result";
 
+constexpr size_t best_initial_size = 256; // Best initial size for vectors
+
 /**
  * @brief Structure to hold core trajectory data (time and coordinates)
  */
@@ -18,6 +21,12 @@ struct TrajectoryData {
 	std::vector<double> t;  // Time in seconds
 	std::vector<double> x;  // X coordinates in pixels (positive right)
 	std::vector<double> y;  // Y coordinates in pixels (positive upward - reversed from image)
+	
+	TrajectoryData(size_t initial_size = best_initial_size){
+		t.reserve(initial_size);
+		x.reserve(initial_size);
+		y.reserve(initial_size);
+	}
 };
 
 /**
@@ -31,6 +40,7 @@ struct TrajectoryData {
 std::pair<double, double> predictPosition(double t, double x0, double y0, const double* params) {
 	const double vx0 = params[0];
 	const double vy0 = params[1];
+std::cout<<"### y0: "<<vy0<<std::endl;
 	const double g = params[2];
 	const double k = params[3];
 	
@@ -56,7 +66,7 @@ TrajectoryData extractTrajectory(const std::string& video_path, int& frame_heigh
 	}
 
 	// Video parameters (fixed 60 FPS as per task requirements)
-	const double fps = 60.0;
+	const double fps = cap.get(cv::CAP_PROP_FPS);
 	const double frame_interval = 1.0 / fps;
 	frame_height = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
 	const int frame_width = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
@@ -134,11 +144,11 @@ struct TrajectoryResidual {
 		const T vy0 = params[1];
 		const T g = params[2];
 		const T k = params[3];
-		const T dt = T(t_);
+		const T t = T(t_);
 
-		const T exp_term = ceres::exp(-k * dt);
-		const T x_pred = x0_ + (vx0 / k) * (T(1.0) - exp_term);
-		const T y_pred = y0_ + (vy0 + g / k) * (T(1.0) - exp_term) - (g / k) * dt;
+		const T exp_term = 1.0 - exp(-k * t);
+		const T x_pred = x0_ + (vx0 / k) * exp_term;
+		const T y_pred = y0_ + (vy0 + g / k) * exp_term - (g / k) * t;
 
 		residual[0] = x_obs_ - x_pred;
 		residual[1] = y_obs_ - y_pred;
@@ -201,7 +211,7 @@ void drawTrajectory(const std::string& input_path, const std::string& output_pat
 	}
 
 	// Precompute all fitted points (convert back to image coordinates for drawing)
-	std::vector<cv::Point> fitted_points;
+	std::vector<cv::Point> fitted_points; fitted_points.reserve(best_initial_size);
 	for (double t : data.t) {
 		auto [x_pred, y_pred] = predictPosition(t, x0, y0, params);
 		// Convert physical y (upward) back to image y (downward) - ORIGINAL BEHAVIOR
@@ -252,16 +262,15 @@ int main(int argc, char** argv) {
 	// Initial parameter guesses (vy0 positive for upward direction - ORIGINAL BEHAVIOR)
 	double params[4] = {
 		500.0,  // vx0: initial x velocity (positive right)
-		500.0,  // vy0: initial y velocity (positive upward)
+		1500.0,  // vy0: initial y velocity (positive upward)
 		500.0,  // g: gravitational acceleration
-		0.5     // k: drag coefficient
+		0.1     // k: drag coefficient
 	};
 
-	// Set up Ceres problem
+	// Construct Ceres problem
 	ceres::Problem problem;
-	const int num_frames = data.t.size();
-	
-	for (int i = 0; i < num_frames; ++i) {
+	const uint n_effective_frames = data.t.size();
+	for (uint i = 0; i < n_effective_frames; ++i) {
 		ceres::CostFunction* cost_function =
 			new ceres::AutoDiffCostFunction<TrajectoryResidual, 2, 4>(
 				new TrajectoryResidual(data.t[i], data.x[i], data.y[i], x0, y0)
@@ -292,11 +301,11 @@ int main(int argc, char** argv) {
 
 	// Calculate RMSE
 	double rmse = 0.0;
-	for (int i = 0; i < num_frames; ++i) {
+	for (uint i = 0; i < n_effective_frames; ++i) {
 		auto [x_pred, y_pred] = predictPosition(data.t[i], x0, y0, params);
 		rmse += pow(data.x[i] - x_pred, 2) + pow(data.y[i] - y_pred, 2);
 	}
-	rmse = sqrt(rmse / (2 * num_frames));
+	rmse = sqrt(rmse / (2 * n_effective_frames));
 
 	// Output results
 	std::cout << "\n==================== Final Parameters ====================" << std::endl;

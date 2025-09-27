@@ -40,13 +40,12 @@ struct TrajectoryData {
 std::pair<double, double> predictPosition(double t, double x0, double y0, const double* params) {
 	const double vx0 = params[0];
 	const double vy0 = params[1];
-std::cout<<"### y0: "<<vy0<<std::endl;
 	const double g = params[2];
 	const double k = params[3];
 	
-	const double exp_term = exp(-k * t);
-	const double x_pred = x0 + (vx0 / k) * (1 - exp_term);
-	const double y_pred = y0 + (vy0 + g / k) * (1 - exp_term) - (g / k) * t;
+	const double exp_term = 1. - exp(-k * t);
+	const double x_pred = x0 + (vx0 / k) * exp_term;
+	const double y_pred = y0 + (vy0 + g / k) / k * exp_term - (g / k) * t;
 	
 	return {x_pred, y_pred};
 }
@@ -135,6 +134,7 @@ TrajectoryData extractTrajectory(const std::string& video_path, int& frame_heigh
  * @brief Ceres residual block for trajectory fitting (using original coordinate system)
  */
 struct TrajectoryResidual {
+public:
 	TrajectoryResidual(double t, double x_obs, double y_obs, double x0, double y0)
 		: t_(t), x_obs_(x_obs), y_obs_(y_obs), x0_(x0), y0_(y0) {}
 
@@ -146,9 +146,9 @@ struct TrajectoryResidual {
 		const T k = params[3];
 		const T t = T(t_);
 
-		const T exp_term = 1.0 - exp(-k * t);
+		const T exp_term = 1.0 - ceres::exp(-k * t);
 		const T x_pred = x0_ + (vx0 / k) * exp_term;
-		const T y_pred = y0_ + (vy0 + g / k) * exp_term - (g / k) * t;
+		const T y_pred = y0_ + (vy0 + g / k) / k * exp_term - (g / k) * t;
 
 		residual[0] = x_obs_ - x_pred;
 		residual[1] = y_obs_ - y_pred;
@@ -156,7 +156,7 @@ struct TrajectoryResidual {
 		return true;
 	}
 
-private:
+// private:
 	const double t_;       // Time
 	const double x_obs_;   // Observed x position (physical coordinates)
 	const double y_obs_;   // Observed y position (physical coordinates, upward)
@@ -276,7 +276,7 @@ int main(int argc, char** argv) {
 				new TrajectoryResidual(data.t[i], data.x[i], data.y[i], x0, y0)
 			);
 
-		ceres::LossFunction* loss_function = new ceres::HuberLoss(1.0);
+		ceres::LossFunction* loss_function = nullptr;
 		problem.AddResidualBlock(cost_function, loss_function, params);
 	}
 

@@ -1,13 +1,13 @@
 Parameter,Value,Unit
 vx0,252.049,px/s
 vy0,346.478,px/s
-g,497.447,px/s²
+g,497.447,px/s^2
 k,0.0634329,1/s
 x0,164.077,px
 y0,592.943,px
 |v0|,428.457,px/s
-arg v0,0.628919,rad
-MSE,0.781338,px²
+<v0,x>0.941878,rad
+MSE,0.781338,px^2
 
 Trajectory data length:,144
 t,x observed,y observed,x predicted,y predicted

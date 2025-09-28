@@ -87,13 +87,13 @@ namespace TrajectoryFitting {
 			<< "Parameter,Value,Unit\n"
 			<< "vx0,"	<< params[0]	<< ",px/s\n"
 			<< "vy0,"	<< params[1]	<< ",px/s\n"
-			<< "g,"		<< params[2]	<< ",px/s²\n"
+			<< "g,"		<< params[2]	<< ",px/s^2\n"
 			<< "k,"		<< params[3]	<< ",1/s\n"
 			<< "x0,"	<< x0			<< ",px\n"
 			<< "y0,"	<< y0			<< ",px\n"
 			<< "|v0|,"	<< TrajectoryFitting::norm_length(params[0], params[1])	<< ",px/s\n"
-			<< "arg v0,"<< atan2(params[0], params[1])	<< ",rad\n"
-			<< "MSE,"	<< mse			<< ",px²\n"
+			<< "<v0,x>"	<< atan2(params[1], params[0])	<< ",rad\n"
+			<< "MSE,"	<< mse			<< ",px^2\n"
 		;
 		
 		file << '\n';

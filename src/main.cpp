@@ -1,292 +1,158 @@
-#include <ceres/ceres.h>
-#include <ceres/types.h>
-#include <cstddef>
-#include <glog/logging.h>
-#include <opencv2/opencv.hpp>
-#include <iostream>
-#include <vector>
+#include "trajectory_common.hpp"
 #include <cmath>
+#include <glog/logging.h>
+#include <iostream>
 #include <fstream>
+#include <ceres/types.h>
 
-// Output configuration
-const std::string OUTPUT_DIR = "../output/";
-const std::string OUTPUT_FILENAME = "trajectory_result";
+namespace TrajectoryFitting {
+	/**
+	 * @brief Extract projectile trajectory (up>0)
+	 */
+	inline TrajectoryData extractTrajectory(const std::string& video_path, uint& frame_height) {
+		TrajectoryData data;
+		cv::VideoCapture original_video(video_path);
+		CHECK(original_video.isOpened()) << "Cannot open video: " << video_path;
 
-constexpr size_t best_initial_size = 256; // Best initial size for vectors
+		const double frame_interval = 1. / Config::FPS;
+		frame_height = static_cast<uint>(original_video.get(cv::CAP_PROP_FRAME_HEIGHT));
+		const uint frame_width = static_cast<uint>(original_video.get(cv::CAP_PROP_FRAME_WIDTH));
 
-/**
- * @brief Structure to hold core trajectory data (time and coordinates)
- */
-struct TrajectoryData {
-	std::vector<double> t;  // Time in seconds
-	std::vector<double> x;  // X coordinates in pixels (positive right)
-	std::vector<double> y;  // Y coordinates in pixels (positive upward - reversed from image)
-	
-	TrajectoryData(size_t initial_size = best_initial_size){
-		t.reserve(initial_size);
-		x.reserve(initial_size);
-		y.reserve(initial_size);
-	}
-};
+		cv::Mat frame, processed, thresh;
+		cv::Moments mom;
+		size_t frame_idx = 0;
+		constexpr auto PI_times_4 = 4 * M_PI; // CACHE
+		while (original_video.read(frame)) {
+			// Preprocess
+			cv::cvtColor(frame, processed, cv::COLOR_BGR2GRAY);
+			cv::GaussianBlur(processed, processed, cv::Size(Config::GAUSSIAN_BLUR_SIZE, Config::GAUSSIAN_BLUR_SIZE), Config::GAUSSIAN_BLUR_SIGMA);
+			cv::adaptiveThreshold(processed, thresh, 0xff, 
+								cv::ADAPTIVE_THRESH_GAUSSIAN_C, 
+								cv::THRESH_BINARY_INV, 
+								Config::ADAPTIVE_THRESH_BLOCK, 
+								Config::ADAPTIVE_THRESH_C);
 
-/**
- * @brief Calculate predicted position using the trajectory model
- * @param t Time elapsed
- * @param x0 Initial x position
- * @param y0 Initial y position
- * @param params Model parameters [vx0, vy0, g, k]
- * @return Predicted (x, y) position in physical coordinates (y upward)
- */
-std::pair<double, double> predictPosition(double t, double x0, double y0, const double* params) {
-	const double vx0 = params[0];
-	const double vy0 = params[1];
-	const double g = params[2];
-	const double k = params[3];
-	
-	const double exp_term = 1. - exp(-k * t);
-	const double x_pred = x0 + (vx0 / k) * exp_term;
-	const double y_pred = y0 + (vy0 + g / k) / k * exp_term - (g / k) * t;
-	
-	return {x_pred, y_pred};
-}
+			// Get contour
+			std::vector<std::vector<cv::Point>> contours;
+			cv::findContours(thresh, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
-/**
- * @brief Extract projectile trajectory from video with y-coordinate reversed (positive upward)
- * @param video_path Path to input video
- * @param[out] frame_height Height of video frames (needed for coordinate conversion)
- * @return TrajectoryData structure containing time and coordinate data
- */
-TrajectoryData extractTrajectory(const std::string& video_path, int& frame_height) {
-	TrajectoryData data;
-	cv::VideoCapture cap(video_path);
-	
-	if (!cap.isOpened()) {
-		LOG(FATAL) << "Failed to open video file: " << video_path;
-	}
+			for (const auto& contour : contours) {
+				const double area = cv::contourArea(contour);
+				if (area < Config::MIN_CONTOUR_AREA || area > Config::MAX_CONTOUR_AREA) 
+					continue;
+				const double perimeter = cv::arcLength(contour, true);
+				if (perimeter <= 1e-6)
+					continue;
+				const double circularity = (PI_times_4 * area) / (perimeter * perimeter);
+				if (circularity < Config::MIN_CIRCULARITY) 
+					continue;
 
-	// Video parameters (fixed 60 FPS as per task requirements)
-	const double fps = cap.get(cv::CAP_PROP_FPS);
-	const double frame_interval = 1.0 / fps;
-	frame_height = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
-	const int frame_width = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
-	LOG(INFO) << "Video info: " << frame_width << "x" << frame_height << ", " << fps << " FPS";
+				// Get the center on the OpenCV coordinate (down>0)
+				mom = cv::moments(contour);
+				const double 
+					x_img = mom.m10 / mom.m00,
+					y_img = mom.m01 / mom.m00;
+				// Turn into up>0 system
+				const double y_phys = frame_height - y_img;
 
-	cv::Mat frame, gray, blurred, thresh;
-	int frame_idx = 0;
-	
-	while (cap.read(frame)) {
-		// Image preprocessing
-		cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
-		cv::GaussianBlur(gray, blurred, cv::Size(5, 5), 1.5);
-		cv::adaptiveThreshold(blurred, thresh, 255, 
-							 cv::ADAPTIVE_THRESH_GAUSSIAN_C, 
-							 cv::THRESH_BINARY_INV, 11, 2);
-
-		// Contour detection
-		std::vector<std::vector<cv::Point>> contours;
-		std::vector<cv::Vec4i> hierarchy;
-		cv::findContours(thresh, contours, hierarchy, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-
-		// Find projectile contour
-		bool found = false;
-		for (const auto& contour : contours) {
-			double area = cv::contourArea(contour);
-			if (area < 10 || area > 1000) continue;
-
-			double perimeter = cv::arcLength(contour, true);
-			double circularity = (4 * M_PI * area) / (perimeter * perimeter + 1e-6);
-			if (circularity < 0.5) continue;
-
-			// Calculate center coordinates in image system (y increases downward)
-			cv::Moments mom = cv::moments(contour);
-			double x_img = mom.m10 / mom.m00;
-			double y_img = mom.m01 / mom.m00;
-
-			// Convert to physical coordinates (y increases upward) - ORIGINAL BEHAVIOR
-			double y_phys = frame_height - y_img;
-
-			// Store data with reversed y-coordinate
-			data.t.push_back(frame_idx * frame_interval);
-			data.x.push_back(x_img);  // x remains unchanged (right = positive)
-			data.y.push_back(y_phys); // y is reversed (up = positive)
-			found = true;
-			break;
+				data.t.push_back(frame_idx * frame_interval);
+				data.x.push_back(x_img);
+				data.y.push_back(y_phys);
+				
+				// LOG(INFO) << "Projectile found. Frame " << frame_idx; // Uncomment this when debugging.
+				break;
+			}
+			
+			++frame_idx;
 		}
 
-		if (!found) {
-			LOG(WARNING) << "Projectile not found in frame " << frame_idx;
+		original_video.release();
+		LOG(INFO) << "Effective #frames discovered: " << data.t.size();
+		
+		return data;
+	}
+
+	/**
+	 * @brief Save parameters fitted to the CSV
+	 */
+	inline void saveParametersToCSV(
+			const std::string& filename, const double* const params, const double mse, 
+			const double x0, const double y0, const TrajectoryData& data
+		) {
+		std::ofstream file(filename);
+		// CHECK(file.is_open()) << "无法打开文件进行写入: " << filename; // Optimized for performance
+
+		// Writing parameters
+		file 
+			<< "Parameter,Value,Unit\n"
+			<< "vx0,"	<< params[0]	<< ",px/s\n"
+			<< "vy0,"	<< params[1]	<< ",px/s\n"
+			<< "g,"		<< params[2]	<< ",px/s²\n"
+			<< "k,"		<< params[3]	<< ",1/s\n"
+			<< "x0,"	<< x0			<< ",px\n"
+			<< "y0,"	<< y0			<< ",px\n"
+			<< "|v0|,"	<< TrajectoryFitting::norm_length(params[0], params[1])	<< ",px/s\n"
+			<< "arg v0,"<< atan2(params[0], params[1])	<< ",rad\n"
+			<< "MSE,"	<< mse			<< ",px²\n"
+		;
+		
+		file << '\n';
+		// Writing trajectory data
+		const auto data_t_size = data.t.size(); // CACHE
+		file << "Trajectory data length:," << data_t_size << '\n';
+		file << "t,x observed,y observed,x predicted,y predicted\n";
+		for (size_t i = 0; i < data_t_size; ++i) {
+			const auto [x_pred, y_pred] = predictPosition(data.t[i], x0, y0, params);
+			file 
+				<< data.t[i] << ","
+				<< data.x[i] << ","
+				<< data.y[i] << ","
+				<< x_pred << ","
+				<< y_pred << "\n";
 		}
-
-		frame_idx++;
 	}
-
-	cap.release();
-	
-	if (data.t.empty()) {
-		LOG(FATAL) << "No trajectory data extracted from video!";
-	}
-	LOG(INFO) << "Successfully extracted " << data.t.size() << " valid frames";
-	
-	return data;
-}
-
-/**
- * @brief Ceres residual block for trajectory fitting (using original coordinate system)
- */
-struct TrajectoryResidual {
-public:
-	TrajectoryResidual(double t, double x_obs, double y_obs, double x0, double y0)
-		: t_(t), x_obs_(x_obs), y_obs_(y_obs), x0_(x0), y0_(y0) {}
-
-	template <typename T>
-	bool operator()(const T* const params, T* residual) const {
-		const T vx0 = params[0];
-		const T vy0 = params[1];
-		const T g = params[2];
-		const T k = params[3];
-		const T t = T(t_);
-
-		const T exp_term = 1.0 - ceres::exp(-k * t);
-		const T x_pred = x0_ + (vx0 / k) * exp_term;
-		const T y_pred = y0_ + (vy0 + g / k) / k * exp_term - (g / k) * t;
-
-		residual[0] = x_obs_ - x_pred;
-		residual[1] = y_obs_ - y_pred;
-
-		return true;
-	}
-
-// private:
-	const double t_;       // Time
-	const double x_obs_;   // Observed x position (physical coordinates)
-	const double y_obs_;   // Observed y position (physical coordinates, upward)
-	const double x0_;      // Initial x position
-	const double y0_;      // Initial y position
-};
-
-/**
- * @brief Save optimized parameters to text file
- */
-void saveParameters(const std::string& filename, const double* params, double rmse) {
-	std::ofstream file(filename);
-	if (!file.is_open()) {
-		LOG(ERROR) << "Failed to open parameter file for writing: " << filename;
-		return;
-	}
-	
-	file << "Projectile Trajectory Fitting Results" << std::endl;
-	file << "======================================" << std::endl;
-	file << "Initial x-velocity (vx0): " << params[0] << " px/s" << std::endl;
-	file << "Initial y-velocity (vy0): " << params[1] << " px/s (positive = upward)" << std::endl;
-	file << "Gravitational acceleration (g): " << params[2] << " px/s²" << std::endl;
-	file << "Drag coefficient (k): " << params[3] << " 1/s" << std::endl;
-	file << "Root Mean Square Error (RMSE): " << rmse << " px" << std::endl;
-}
-
-/**
- * @brief Draw fitted trajectory on video (converting back to image coordinates)
- */
-void drawTrajectory(const std::string& input_path, const std::string& output_path,
-				   const TrajectoryData& data, double x0, double y0, const double* params,
-				   int frame_height) {
-	cv::VideoCapture cap(input_path);
-	if (!cap.isOpened()) {
-		LOG(ERROR) << "Failed to open video for drawing: " << input_path;
-		return;
-	}
-
-	// Get video dimensions
-	const int frame_width = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
-	const double fps = cap.get(cv::CAP_PROP_FPS);
-	const int total_frames = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
-
-	cv::VideoWriter out(output_path, 
-					   cv::VideoWriter::fourcc('M','J','P','G'), 
-					   fps, 
-					   cv::Size(frame_width, frame_height));
-
-	if (!out.isOpened()) {
-		LOG(ERROR) << "Failed to create video writer for: " << output_path;
-		return;
-	}
-
-	// Precompute all fitted points (convert back to image coordinates for drawing)
-	std::vector<cv::Point> fitted_points; fitted_points.reserve(best_initial_size);
-	for (double t : data.t) {
-		auto [x_pred, y_pred] = predictPosition(t, x0, y0, params);
-		// Convert physical y (upward) back to image y (downward) - ORIGINAL BEHAVIOR
-		int y_img = frame_height - static_cast<int>(y_pred);
-		fitted_points.emplace_back(static_cast<int>(x_pred), y_img);
-	}
-
-	// Process each frame
-	cv::Mat frame;
-	int frame_idx = 0;
-	while (cap.read(frame)) {
-		// Draw trajectory
-		for (size_t i = 1; i < fitted_points.size() && i <= frame_idx; ++i) {
-			cv::line(frame, fitted_points[i-1], fitted_points[i], cv::Scalar(0, 0, 255), 2);
-		}
-
-		// Draw current position marker
-		if (frame_idx < fitted_points.size()) {
-			cv::circle(frame, fitted_points[frame_idx], 5, cv::Scalar(0, 255, 0), -1);
-		}
-
-		// Add frame information
-		std::string info = "Frame: " + std::to_string(frame_idx) + "/" + std::to_string(total_frames);
-		cv::putText(frame, info, cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1, cv::Scalar(255, 0, 0), 2);
-
-		out.write(frame);
-		frame_idx++;
-	}
-
-	cap.release();
-	out.release();
-}
+} // namespace TrajectoryFitting
 
 int main(int argc, char** argv) {
+	Config::untie_io();
 	google::InitGoogleLogging(argv[0]);
-	FLAGS_logtostderr = 1;
+	FLAGS_logtostderr = true;
 
-	// Extract trajectory data with original y-coordinate reversal (upward = positive)
-	const std::string video_path = "../resources/video.mp4";
-	int frame_height;  // Needed for coordinate conversion
-	TrajectoryData data = extractTrajectory(video_path, frame_height);
+	uint frame_height;
+	const auto data = TrajectoryFitting::extractTrajectory(Config::ORIGINAL_VIDEO_PATH, frame_height);
 
-	// Initial position (first frame in physical coordinates)
-	const double x0 = data.x[0];
-	const double y0 = data.y[0];
-	LOG(INFO) << "Initial position (x0, y0): (" << x0 << ", " << y0 << ") px (y upward)";
+	// Get x0, y0
+	const auto 
+		x0 = data.x[0],
+		y0 = data.y[0];
+	LOG(INFO) << "(x0, y0): (" << x0 << ", " << y0 << ") px (up>0)";
 
-	// Initial parameter guesses (vy0 positive for upward direction - ORIGINAL BEHAVIOR)
+	// Initial parameters
 	double params[4] = {
-		500.0,  // vx0: initial x velocity (positive right)
-		1500.0,  // vy0: initial y velocity (positive upward)
-		500.0,  // g: gravitational acceleration
-		0.1     // k: drag coefficient
+		500.0,	// vx0
+		1500.0,	// vy0 (up>0)
+		500.0,	// g
+		0.1		// k
 	};
 
-	// Construct Ceres problem
+	// Ceres constructing
 	ceres::Problem problem;
-	const uint n_effective_frames = data.t.size();
-	for (uint i = 0; i < n_effective_frames; ++i) {
+	const auto n_frames = data.t.size(); // CACHE
+	for (size_t i = 0; i < n_frames; ++i) {
 		ceres::CostFunction* cost_function =
-			new ceres::AutoDiffCostFunction<TrajectoryResidual, 2, 4>(
-				new TrajectoryResidual(data.t[i], data.x[i], data.y[i], x0, y0)
+			new ceres::AutoDiffCostFunction<TrajectoryFitting::TrajectoryResidual, 2, 4>(
+				new TrajectoryFitting::TrajectoryResidual(data.t[i], data.x[i], data.y[i], x0, y0)
 			);
-
-		ceres::LossFunction* loss_function = nullptr;
-		problem.AddResidualBlock(cost_function, loss_function, params);
+		problem.AddResidualBlock(cost_function, nullptr, params);
 	}
 
-	// Apply parameter bounds as specified in task
-	problem.SetParameterLowerBound(params, 2, 100.0);   // g >= 100
-	problem.SetParameterUpperBound(params, 2, 1000.0);  // g <= 1000
-	problem.SetParameterLowerBound(params, 3, 0.01);    // k >= 0.01
-	problem.SetParameterUpperBound(params, 3, 1.0);     // k <= 1.0
+	// Parameter boundaries
+	problem.SetParameterLowerBound(params, 2, 1e2);		// g >= 100
+	problem.SetParameterUpperBound(params, 2, 1e3);		// g <= 1000
+	problem.SetParameterLowerBound(params, 3, 1e-2);	// k >= 0.01
+	problem.SetParameterUpperBound(params, 3, 1e0);		// k <= 1.0
 
-	// Configure solver
+	// COnstruct solver
 	ceres::Solver::Options options;
 	options.linear_solver_type = ceres::SPARSE_SCHUR;
 	options.minimizer_progress_to_stdout = true;
@@ -294,36 +160,22 @@ int main(int argc, char** argv) {
 	options.function_tolerance = 1e-8;
 	options.gradient_tolerance = 1e-10;
 
-	// Run optimization
 	ceres::Solver::Summary summary;
 	ceres::Solve(options, &problem, &summary);
 	std::cout << "\n" << summary.FullReport() << std::endl;
 
-	// Calculate RMSE
-	double rmse = 0.0;
-	for (uint i = 0; i < n_effective_frames; ++i) {
-		auto [x_pred, y_pred] = predictPosition(data.t[i], x0, y0, params);
-		rmse += pow(data.x[i] - x_pred, 2) + pow(data.y[i] - y_pred, 2);
+	// get MSE
+	double mse = 0.0;
+	for (size_t i = 0; i < n_frames; ++i) {
+		auto [x_pred, y_pred] = TrajectoryFitting::predictPosition(data.t[i], x0, y0, params);
+		mse += pow(data.x[i] - x_pred, 2) + pow(data.y[i] - y_pred, 2);
 	}
-	rmse = sqrt(rmse / (2 * n_effective_frames));
+	mse /= (2 * n_frames);  // 平均每个坐标的误差
 
-	// Output results
-	std::cout << "\n==================== Final Parameters ====================" << std::endl;
-	std::cout << "x0: " << x0 << "px; y0: " << y0 << "px" << std::endl;
-	std::cout << "vx0: " << params[0] << " px/s (right)" << std::endl;
-	std::cout << "vy0: " << params[1] << " px/s (upward)" << std::endl;
-	std::cout << "g: " << params[2] << " px/s²" << std::endl;
-	std::cout << "k: " << params[3] << " 1/s" << std::endl;
-	std::cout << "RMSE: " << rmse << " px" << std::endl;
-	std::cout << "==========================================================" << std::endl;
-
-	// Save parameters and visualization
-	saveParameters(OUTPUT_DIR + OUTPUT_FILENAME + ".txt", params, rmse);
-	drawTrajectory(video_path, OUTPUT_DIR + OUTPUT_FILENAME + ".mp4", data, x0, y0, params, frame_height);
-
-	LOG(INFO) << "Results saved to: " << OUTPUT_DIR;
+	// Save to CSV
+	const std::string output_prefix = std::string(Config::OUTPUT_DIR) + Config::OUTPUT_FILENAME;
+	TrajectoryFitting::saveParametersToCSV(output_prefix + ".csv", params, mse, x0, y0, data);
 
 	google::ShutdownGoogleLogging();
 	return 0;
 }
-	

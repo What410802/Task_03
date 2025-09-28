@@ -1,0 +1,60 @@
+DESKTOP-5SKJTNQ# time ./main
+I20250928 22:42:49.399910 121284 main.cpp:70] Effective #frames discovered: 144
+I20250928 22:42:49.400146 121284 main.cpp:128] (x0, y0): (164.077, 592.943) px (up>0)
+iter      cost      cost_change  |gradient|   |step|    tr_ratio  tr_radius  ls_iter  iter_time  total_time
+   0  1.585240e+08    0.00e+00    2.64e+05   0.00e+00   0.00e+00  1.00e+04        0    1.20e-03    1.38e-03
+   1  3.459695e+04    1.58e+08    3.79e+03   0.00e+00   1.00e+00  3.00e+04        0    2.45e-03    3.88e-03
+   2  1.181874e+02    3.45e+04    4.79e+01   2.34e+01   1.00e+00  9.00e+04        0    2.66e-03    6.57e-03
+   3  1.125127e+02    5.67e+00    5.34e-02   4.48e-01   1.00e+00  2.70e+05        0    2.83e-03    9.47e-03
+
+
+Solver Summary (v 2.3.0-eigen-(3.4.0)-lapack-suitesparse-(7.6.1)-eigensparse-cuda-(12000))
+
+                                     Original                  Reduced
+Parameter blocks                            1                        1
+Parameters                                  4                        4
+Residual blocks                           144                      144
+Residuals                                 288                      288
+
+Minimizer                        TRUST_REGION
+Trust region strategy     LEVENBERG_MARQUARDT
+Sparse linear algebra library    SUITE_SPARSE + AMD 
+
+                                        Given                     Used
+Linear solver                    SPARSE_SCHUR             SPARSE_SCHUR
+Threads                                     1                        1
+Linear solver ordering              AUTOMATIC                        1
+Schur structure                         2,4,0                    2,4,d
+
+Cost:
+Initial                          1.585240e+08
+Final                            1.125127e+02
+Change                           1.585239e+08
+
+Minimizer iterations                        4
+Successful steps                            4
+Unsuccessful steps                          0
+Line search steps                           0
+
+Time (in seconds):
+Preprocessor                         0.000172
+
+  Residual only evaluation           0.000054 (4)
+    Line search cost evaluation      0.000000
+  Jacobian & residual evaluation     0.010287 (8)
+    Line search gradient evaluation   0.005332
+  Linear solver                      0.000056 (4)
+  Line search polynomial minimization  0.000000
+Minimizer                            0.010764
+
+Postprocessor                        0.000004
+Total                                0.010940
+
+Termination:                      CONVERGENCE (Function tolerance reached. |cost_change|/cost: 3.184812e-09 <= 1.000000e-08)
+
+./main  1.84s user 1.43s system 292% cpu 1.117 total
+DESKTOP-5SKJTNQ# time ./verify_draw
+OpenCV: FFMPEG: tag 0x47504a4d/'MJPG' is not supported with codec id 7 and format 'mp4 / MP4 (MPEG-4 Part 14)'
+OpenCV: FFMPEG: fallback to use tag 0x7634706d/'mp4v'
+./verify_draw  1.73s user 0.13s system 108% cpu 1.708 total
+DESKTOP-5SKJTNQ# 

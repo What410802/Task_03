@@ -53,5 +53,7 @@ message("GFLAGS_INCLUDE_DIRS: ${GFLAGS_INCLUDE_DIRS}")
 
 add_executable(main src/main.cpp)
 target_link_libraries(main ${OpenCV_LIBS} ${CERES_LIBRARIES} glog::glog  ${G2O_LIBS} ${G2O_CORE_LIBRARY} ${G2O_STUFF_LIBRARY})
+add_executable(verify_draw src/verify_draw.cpp)
+target_link_libraries(verify_draw ${OpenCV_LIBS} ${CERES_LIBRARIES} glog::glog  ${G2O_LIBS} ${G2O_CORE_LIBRARY} ${G2O_STUFF_LIBRARY})
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/build)
